@@ -5,17 +5,18 @@
   "author": "Evan Suma Rosenberg <suma@umn.edu>",
   "license": "MIT",
   "type": "module",
-  "main": "./dist/index.js",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./index.ts",
+  "module": "./index.ts",
+  "types": "./index.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "types": "./index.ts",
+      "import": "./index.ts"
     }
   },
   "files": [
-    "dist"
+    "index.ts",
+    "src"
   ],
   "publishConfig": {
     "access": "public"
@@ -35,7 +36,6 @@
   },
   "scripts": {
     "build": "tsdown",
-    "docs": "typedoc --out docs index.ts",
-    "prepare": "npm run build"
+    "docs": "typedoc --out docs index.ts"
   }
 }
