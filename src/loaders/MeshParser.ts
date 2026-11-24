@@ -4,6 +4,13 @@ import { Color } from '../math/Color'
 import { StringParser } from './StringParser';
 import { Document, Node, Primitive } from '@gltf-transform/core';
 
+interface OBJFaceCorner
+{
+    position: number;
+    uv?: number;
+    normal?: number;
+}
+
 export class MeshParser
 {
     /**
@@ -20,8 +27,7 @@ export class MeshParser
         const normals: number[] = [];
         const uvs: number[] = [];
 
-        const indices: number[] = [];
-        const uvIndices: number[] = [];
+        const corners: OBJFaceCorner[] = [];
 
         while(!parser.done())
         {
@@ -34,69 +40,45 @@ export class MeshParser
             else if(nextToken == 'vt')
                 this.parseOBJTextureCoordinate(parser.readLine(), uvs);
             else if(nextToken == 'f')
-                this.parseOBJFace(parser.readLine(), indices, uvIndices);
+                this.parseOBJFace(parser.readLine(), corners, vertices.length / 3, uvs.length / 2, normals.length / 3);
             else
                 parser.consumeLine();
         }
 
-        // We have per triangle UVs
-        if(uvIndices.length > 0)
+        const positionCount = vertices.length / 3;
+        const vertexCorners: (OBJFaceCorner | undefined)[] = new Array(positionCount);
+        const vertexByCorner = new Map<string, number>();
+        const indices: number[] = [];
+
+        // Mesh3 shares one index across all attributes. Keep the original position
+        // slot for its first combination and append one vertex per seam or hard edge.
+        for(const corner of corners)
         {
-            const texCoordIndexed: boolean[] = [];
-            const texCoords: number[] = [];
-
-            const numVertices = vertices.length / 3;
-            for(let i=0; i < numVertices; i++)
+            const key = `${corner.position}/${corner.uv ?? ''}/${corner.normal ?? ''}`;
+            let index = vertexByCorner.get(key);
+            if(index === undefined)
             {
-                texCoords.push(0, 0);
-                texCoordIndexed.push(false);
-            }
-
-            for(let i=0; i < indices.length; i++)
-            {   
-                // vertex has no texture coordinate yet
-                if(!texCoordIndexed[indices[i]])
+                index = corner.position;
+                if(vertexCorners[index] !== undefined)
                 {
-                    texCoords[indices[i]*2] = uvs[uvIndices[i]*2];
-                    texCoords[indices[i]*2+1] = uvs[uvIndices[i]*2+1];
-                    texCoordIndexed[indices[i]] = true;
-                }
-                // shared vertex has a different texture coordinate than the one already stored
-                // create a copy of the vertex with the new texture coordinate
-                else if(texCoords[indices[i]*2] != uvs[uvIndices[i]*2] || texCoords[indices[i]*2+1] != uvs[uvIndices[i]*2+1])
-                {
-                    vertices.push(vertices[indices[i]*3]);
-                    vertices.push(vertices[indices[i]*3+1]);
-                    vertices.push(vertices[indices[i]*3+2]);
-                    normals.push(normals[indices[i]*3]);
-                    normals.push(normals[indices[i]*3+1]);
-                    normals.push(normals[indices[i]*3+2]);
-
+                    index = vertexCorners.length;
+                    const p = corner.position * 3;
+                    vertices.push(vertices[p], vertices[p+1], vertices[p+2]);
                     if(colors.length > 0)
                     {
-                        colors.push(colors[indices[i]*3]);
-                        colors.push(colors[indices[i]*3+1]);
-                        colors.push(colors[indices[i]*3+2]);
+                        const c = corner.position * 4;
+                        colors.push(colors[c], colors[c+1], colors[c+2], colors[c+3]);
                     }
-
-                    texCoords.push(uvs[uvIndices[i]*2]);
-                    texCoords.push(uvs[uvIndices[i]*2+1]);
-
-                    indices[i] = texCoordIndexed.length;
-                    texCoordIndexed.push(true);
                 }
+                vertexCorners[index] = corner;
+                vertexByCorner.set(key, index);
             }
-
-            mesh.setTextureCoordinates(texCoords);
-        }
-        // We have per vertex UVs
-        else if(uvs.length / 2 == vertices.length / 3)
-        {
-            mesh.setTextureCoordinates(uvs);
+            indices.push(index);
         }
 
+        mesh.setTextureCoordinates(this.getOBJAttribute(uvs, 2, 'uv', vertexCorners, positionCount));
         mesh.setVertices(vertices);
-        mesh.setNormals(normals);
+        mesh.setNormals(this.getOBJAttribute(normals, 3, 'normal', vertexCorners, positionCount));
         mesh.setIndices(indices);
 
         if(colors.length > 0)
@@ -150,25 +132,44 @@ export class MeshParser
         uvs.push(Number(line[1]));
     }
 
-    /**
-     * Parses a face line from an OBJ file
-     * 
-     * @param line - The face line to be parsed
-     * @param indices - An array to store the face indices
-     */
-    private static parseOBJFace(line: string[], indices: number[], uvIndices: number[])
+    private static parseOBJFace(line: string[], corners: OBJFaceCorner[], positionCount: number, uvCount: number, normalCount: number)
     {
         for(let i=0; i < 3; i++)
         {
-            const index = line[i].split('/');
-            indices.push(Number(index[0])-1);
-
-             // texture coordinate
-             if(index.length > 1 && index[1] != '')
-             {
-                 uvIndices.push(Number(index[1])-1);
-             }
+            const [position, uv, normal] = line[i].split('/');
+            corners.push({
+                position: this.resolveOBJIndex(position, positionCount),
+                uv: uv ? this.resolveOBJIndex(uv, uvCount) : undefined,
+                normal: normal ? this.resolveOBJIndex(normal, normalCount) : undefined
+            });
         }
+    }
+
+    private static resolveOBJIndex(token: string, count: number): number
+    {
+        const index = Number(token);
+        return index < 0 ? count + index : index - 1;
+    }
+
+    private static getOBJAttribute(values: number[], size: number, attribute: 'uv' | 'normal',
+        vertexCorners: (OBJFaceCorner | undefined)[], positionCount: number): number[]
+    {
+        const indexed = vertexCorners.some(corner => corner?.[attribute] !== undefined);
+        // Older files can supply one attribute per position without face references.
+        if(!indexed && values.length !== positionCount * size)
+            return [];
+        if(!indexed && vertexCorners.length === positionCount)
+            return values;
+
+        const result: number[] = [];
+        for(let i=0; i < vertexCorners.length; i++)
+        {
+            const corner = vertexCorners[i];
+            const source = indexed ? corner?.[attribute] : (corner?.position ?? i);
+            for(let component=0; component < size; component++)
+                result.push(source === undefined ? 0 : values[source * size + component]);
+        }
+        return result;
     }
 
     /**
